@@ -642,6 +642,59 @@ export const SELECTION_OVERLAY_SCRIPT = `
         el.scrollIntoView({ behavior: 'smooth', block: 'center' });
       }
     }
+
+    // Handle style updates from parent editor
+    if (e.data.type === 'VISUAL_EDITOR_UPDATE_STYLES') {
+      const { elementId, styles } = e.data.payload || {};
+      if (!elementId || !styles) {
+        console.warn('[VisualEditor] UPDATE_STYLES missing elementId or styles');
+        return;
+      }
+
+      const el = document.querySelector('[data-id="' + elementId + '"]');
+      if (!el) {
+        console.warn('[VisualEditor] Element not found for style update:', elementId);
+        // Send error back to parent
+        window.parent.postMessage({
+          type: 'VISUAL_EDITOR_STYLE_UPDATE_RESULT',
+          payload: { success: false, error: 'Element not found', elementId }
+        }, '*');
+        return;
+      }
+
+      let appliedCount = 0;
+      Object.keys(styles).forEach(function(key) {
+        const value = styles[key];
+        if (!value && value !== 0) return;
+
+        if (key === 'textContent') {
+          el.textContent = value;
+          appliedCount++;
+        } else {
+          // Convert camelCase to kebab-case
+          const cssKey = key.replace(/([A-Z])/g, '-$1').toLowerCase();
+          try {
+            el.style.setProperty(cssKey, value, 'important');
+            appliedCount++;
+          } catch (err) {
+            console.warn('[VisualEditor] Failed to set style:', cssKey, err);
+          }
+        }
+      });
+
+      console.log('[VisualEditor] Applied', appliedCount, 'styles to element:', elementId);
+
+      // Send success back to parent
+      window.parent.postMessage({
+        type: 'VISUAL_EDITOR_STYLE_UPDATE_RESULT',
+        payload: { 
+          success: true, 
+          elementId, 
+          appliedCount,
+          computedStyles: window.getComputedStyle(el)
+        }
+      }, '*');
+    }
   });
 
   // Update overlays on scroll/resize

@@ -199,6 +199,43 @@ export function VisualEditor() {
     }
   }, [projectCode, handleFileSelect]);
 
+  // Handle style updates from the Design Panel - uses postMessage for cross-origin iframe
+  const handleStyleUpdate = useCallback(
+    (elementId: string, styles: Record<string, string>) => {
+      // Validate inputs
+      if (!elementId || !styles || Object.keys(styles).length === 0) {
+        console.warn('[VisualEditor] handleStyleUpdate: Invalid inputs', { elementId, styles });
+        return;
+      }
+
+      if (!iframeRef.current) {
+        console.warn('[VisualEditor] handleStyleUpdate: No iframe ref');
+        return;
+      }
+
+      const iframeWindow = iframeRef.current.contentWindow;
+      if (!iframeWindow) {
+        console.warn('[VisualEditor] handleStyleUpdate: No iframe contentWindow');
+        return;
+      }
+
+      console.log('[VisualEditor] Sending style update via postMessage:', {
+        elementId,
+        styles
+      });
+
+      // Send style update to iframe via postMessage (cross-origin safe)
+      iframeWindow.postMessage({
+        type: 'VISUAL_EDITOR_UPDATE_STYLES',
+        payload: {
+          elementId,
+          styles
+        }
+      }, '*');
+    },
+    [iframeRef]
+  );
+
   const handleClearConsole = useCallback(() => {
     setConsoleLogs([]);
   }, []);
@@ -292,13 +329,6 @@ export function VisualEditor() {
         {/* Main Sidebar Panel */}
         {openPanel && (
           <div className="w-64 flex-shrink-0 border-r border-panel-border flex flex-col bg-slate-900">
-            {/* Panel Header */}
-            <div className="px-4 py-3 border-b border-slate-700 bg-slate-800">
-              <h3 className="text-sm font-semibold text-slate-100">
-                {openPanel === 'explorer' ? 'Explorer' : 'Layers'}
-              </h3>
-            </div>
-
             {/* Panel Content */}
             <div className="flex-1 overflow-hidden">
               {/* File Explorer Panel */}
@@ -433,6 +463,7 @@ export function VisualEditor() {
             selectedElement={selectedElement}
             onClearSelection={clearSelection}
             onOpenFile={handleOpenFileFromDesign}
+            onStyleUpdate={handleStyleUpdate}
           />
         </div>
       </div>

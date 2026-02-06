@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { WebContainer } from '@webcontainer/api';
 import { SELECTION_OVERLAY_SCRIPT } from './useElementSelection';
+import { IMAGE_PROXY_SCRIPT } from '@/lib/imageProxy';
 
 export type BootStep = 'idle' | 'booting' | 'mounting' | 'installing' | 'starting' | 'ready' | 'error';
 
@@ -171,6 +172,12 @@ const injectVisualEditorInstrumentation = async (
 ${SELECTION_OVERLAY_SCRIPT}
 `;
 
+    // 2. Write the image proxy script
+    const imageProxyContent = `
+// Image Proxy - Auto-injected for COEP compatibility
+${IMAGE_PROXY_SCRIPT}
+`;
+
     try {
       await container.fs.mkdir('public', { recursive: true });
     } catch {
@@ -178,16 +185,18 @@ ${SELECTION_OVERLAY_SCRIPT}
     }
     
     await container.fs.writeFile('public/__ve-selection.js', overlayScriptContent);
-    console.log('[WebContainer] Selection overlay script written');
+    await container.fs.writeFile('public/__ve-image-proxy.js', imageProxyContent);
+    console.log('[WebContainer] Visual editor scripts written');
 
-    // 2. Inject script tag into index.html
+    // 3. Inject script tags into index.html
     const indexHtml = files.find(f => f.file_path === 'index.html');
     if (indexHtml) {
       let htmlContent = indexHtml.content;
+      let modified = false;
       
+      // Add selection overlay script
       if (!htmlContent.includes('__ve-selection.js')) {
         const scriptTag = '<script src="/__ve-selection.js" defer></script>';
-        
         if (htmlContent.includes('</body>')) {
           htmlContent = htmlContent.replace('</body>', `${scriptTag}\n</body>`);
         } else if (htmlContent.includes('</html>')) {
@@ -195,9 +204,25 @@ ${SELECTION_OVERLAY_SCRIPT}
         } else {
           htmlContent += `\n${scriptTag}`;
         }
+        modified = true;
+      }
 
+      // Add image proxy script
+      if (!htmlContent.includes('__ve-image-proxy.js')) {
+        const proxyScriptTag = '<script src="/__ve-image-proxy.js" defer></script>';
+        if (htmlContent.includes('</body>')) {
+          htmlContent = htmlContent.replace('</body>', `${proxyScriptTag}\n</body>`);
+        } else if (htmlContent.includes('</html>')) {
+          htmlContent = htmlContent.replace('</html>', `${proxyScriptTag}\n</html>`);
+        } else {
+          htmlContent += `\n${proxyScriptTag}`;
+        }
+        modified = true;
+      }
+
+      if (modified) {
         await container.fs.writeFile('index.html', htmlContent);
-        console.log('[WebContainer] Selection overlay injected into index.html');
+        console.log('[WebContainer] Visual editor scripts injected into index.html');
       }
     }
 
@@ -276,22 +301,50 @@ export function useWebContainer(): UseWebContainerReturn {
       await injectVisualEditorInstrumentation(container, files);
       addLog('Visual editor instrumentation injected');
       
-      // Step 3: Install dependencies
+      // Step 3: Install dependencies with retry logic
       setBootStep('installing');
       addLog('Installing dependencies (npm install)...');
       
-      const installProcess = await container.spawn('npm', ['install']);
+      const maxRetries = 2;
+      let installExitCode = 1;
+      let lastError = '';
       
-      installProcess.output.pipeTo(new WritableStream({
-        write(data) {
-          addLog(data);
+      for (let attempt = 1; attempt <= maxRetries; attempt++) {
+        if (attempt > 1) {
+          addLog(`Retrying npm install (attempt ${attempt}/${maxRetries})...`);
         }
-      }));
-      
-      const installExitCode = await installProcess.exit;
+        
+        // Use --prefer-offline to use cached packages when available
+        // Use --no-audit to speed up install
+        const installProcess = await container.spawn('npm', ['install', '--prefer-offline', '--no-audit', '--no-fund']);
+        
+        lastError = '';
+        await installProcess.output.pipeTo(new WritableStream({
+          write(data) {
+            addLog(data);
+            // Capture error messages
+            if (data.toLowerCase().includes('error') || data.toLowerCase().includes('err!')) {
+              lastError += data + '\n';
+            }
+          }
+        }));
+        
+        installExitCode = await installProcess.exit;
+        
+        if (installExitCode === 0) {
+          break;
+        }
+        
+        // Wait before retry
+        if (attempt < maxRetries) {
+          addLog('npm install failed, waiting before retry...');
+          await new Promise(resolve => setTimeout(resolve, 2000));
+        }
+      }
       
       if (installExitCode !== 0) {
-        throw new Error(`npm install failed with exit code ${installExitCode}`);
+        const errorMsg = lastError || 'Unknown error';
+        throw new Error(`npm install failed with exit code ${installExitCode}. ${errorMsg}`);
       }
       
       addLog('Dependencies installed successfully');

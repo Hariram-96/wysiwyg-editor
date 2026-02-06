@@ -3,6 +3,7 @@ import { useRef, useEffect, useCallback } from 'react';
 import type { BootStep } from '@/hooks/useWebContainer';
 import type { SelectedElement } from '@/hooks/useElementSelection';
 import { SELECTION_OVERLAY_SCRIPT } from '@/hooks/useElementSelection';
+import { fetchImageAsDataUrl } from '@/lib/imageProxy';
 
 
 export type DeviceMode = 'web' | 'tablet' | 'mobile';
@@ -83,16 +84,21 @@ export function PreviewPanel({
       try {
         const iframeWindow = iframe.contentWindow;
         if (iframeWindow) {
-          // Try to inject the script
+          // Try to inject the selection overlay script directly
+          // Note: This may fail for cross-origin iframes (WebContainer)
+          // In that case, the script is injected via useWebContainer instead
           const script = iframeWindow.document.createElement('script');
           script.textContent = SELECTION_OVERLAY_SCRIPT;
           iframeWindow.document.body.appendChild(script);
+          
           hasInjectedRef.current = true;
-          console.log('[PreviewPanel] Selection overlay injected');
+          console.log('[PreviewPanel] Selection overlay injected directly');
         }
       } catch (err) {
         // Cross-origin restriction - expected for WebContainer iframes
-        console.warn('[PreviewPanel] Could not inject selection script (cross-origin):', err);
+        // The scripts are already injected via useWebContainer into the project files
+        console.log('[PreviewPanel] Using injected scripts (cross-origin iframe)');
+        hasInjectedRef.current = true;
       }
     }, 1000);
   }, []);
@@ -126,10 +132,46 @@ export function PreviewPanel({
               }, '*');
             }
             break;
+
+          case 'VISUAL_EDITOR_STYLE_UPDATE_RESULT':
+            // Log style update results for debugging
+            const result = event.data.payload;
+            if (result?.success) {
+              console.log('[PreviewPanel] Style update SUCCESS:', {
+                elementId: result.elementId,
+                appliedCount: result.appliedCount
+              });
+            } else {
+              console.warn('[PreviewPanel] Style update FAILED:', result?.error, result?.elementId);
+            }
+            break;
         }
       } else if (event.data.type === 'LAYERS_HIERARCHY_UPDATE') {
         if (onHierarchyUpdate) {
           onHierarchyUpdate(event.data.data);
+        }
+      } else if (event.data.type === 'IMAGE_PROXY_REQUEST') {
+        // Handle image proxy requests from the preview iframe
+        // This fetches external images through our server-side proxy and returns as data URL
+        const { id, url } = event.data.payload || {};
+        if (id && url && iframeRef.current?.contentWindow) {
+          console.log('[PreviewPanel] Proxying image:', url);
+          
+          fetchImageAsDataUrl(url)
+            .then((dataUrl) => {
+              iframeRef.current?.contentWindow?.postMessage({
+                type: 'IMAGE_PROXY_RESPONSE',
+                payload: { id, success: true, dataUrl }
+              }, '*');
+              console.log('[PreviewPanel] Image proxied successfully');
+            })
+            .catch((err) => {
+              console.warn('[PreviewPanel] Failed to proxy image:', url, err);
+              iframeRef.current?.contentWindow?.postMessage({
+                type: 'IMAGE_PROXY_RESPONSE',
+                payload: { id, success: false, error: err.message }
+              }, '*');
+            });
         }
       }
     };
