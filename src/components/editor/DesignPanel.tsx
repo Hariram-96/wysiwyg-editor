@@ -13,6 +13,7 @@ interface DesignPanelProps {
   onClearSelection?: () => void;
   onOpenFile?: (filePath: string) => void;
   onStyleUpdate?: (elementId: string, styles: Record<string, string>) => void;
+  onTextChange?: (elementId: string, newText: string) => void;
 }
 
 interface StyleSectionProps {
@@ -319,7 +320,7 @@ function TextEditor({ value, onChange, elementType }: TextEditorProps) {
   );
 }
 
-export function DesignPanel({ selectedElement, onClearSelection, onOpenFile, onStyleUpdate }: DesignPanelProps) {
+export function DesignPanel({ selectedElement, onClearSelection, onOpenFile, onStyleUpdate, onTextChange }: DesignPanelProps) {
   const [activeTab, setActiveTab] = useState<Tab>('design');
   const updateTimeoutRef = useRef<NodeJS.Timeout | null>(null);
 
@@ -349,15 +350,24 @@ export function DesignPanel({ selectedElement, onClearSelection, onOpenFile, onS
     [selectedElement?.id, onStyleUpdate]
   );
 
-  // Immediate text update (no debounce for text editing)
-  const handleTextChange = useCallback(
+  // Handle text content changes - uses onTextChange for tracking
+  const handleTextUpdate = useCallback(
     (value: string) => {
-      if (!selectedElement?.id || !onStyleUpdate) {
+      if (!selectedElement?.id) {
         return;
       }
-      onStyleUpdate(selectedElement.id, { textContent: value });
+      
+      // Track the change for saving
+      if (onTextChange) {
+        onTextChange(selectedElement.id, value);
+      }
+      
+      // Also update via style update for immediate preview
+      if (onStyleUpdate) {
+        onStyleUpdate(selectedElement.id, { textContent: value });
+      }
     },
-    [selectedElement?.id, onStyleUpdate]
+    [selectedElement?.id, onTextChange, onStyleUpdate]
   );
 
   const handleOpenFile = () => {
@@ -472,7 +482,7 @@ export function DesignPanel({ selectedElement, onClearSelection, onOpenFile, onS
                   >
                     <TextEditor
                       value={safeGet(selectedElement.textContent, '')}
-                      onChange={handleTextChange}
+                      onChange={handleTextUpdate}
                       elementType={safeGet(selectedElement.tagName, 'div')}
                     />
                   </StyleSection>

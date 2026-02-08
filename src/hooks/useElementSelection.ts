@@ -695,6 +695,34 @@ export const SELECTION_OVERLAY_SCRIPT = `
         }
       }, '*');
     }
+
+    // Handle text updates from parent editor
+    if (e.data.type === 'VISUAL_EDITOR_UPDATE_TEXT') {
+      const { elementId, text } = e.data.payload || {};
+      if (!elementId || text === undefined) {
+        console.warn('[VisualEditor] UPDATE_TEXT missing elementId or text');
+        return;
+      }
+
+      const el = document.querySelector('[data-id="' + elementId + '"]');
+      if (!el) {
+        console.warn('[VisualEditor] Element not found for text update:', elementId);
+        return;
+      }
+
+      el.textContent = text;
+      console.log('[VisualEditor] Updated text content for element:', elementId);
+
+      // Send success back to parent
+      window.parent.postMessage({
+        type: 'VISUAL_EDITOR_TEXT_UPDATE_RESULT',
+        payload: { 
+          success: true, 
+          elementId,
+          newText: text
+        }
+      }, '*');
+    }
   });
 
   // Update overlays on scroll/resize

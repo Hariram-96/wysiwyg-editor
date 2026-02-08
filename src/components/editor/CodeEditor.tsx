@@ -1,18 +1,55 @@
+import { useEffect } from 'react';
 import { X } from 'lucide-react';
 import Editor, { loader } from '@monaco-editor/react';
 import { cn } from '@/lib/utils';
 
-// Configure Monaco loader to handle cross-origin isolated environment
-// This ensures workers load correctly when COOP/COEP headers are present
+/* -------------------------------------------------------
+   MONACO LOADER (COOP / COEP SAFE)
+------------------------------------------------------- */
+
 loader.config({
   paths: {
-    // Use jsDelivr CDN which supports CORS properly
     vs: 'https://cdn.jsdelivr.net/npm/monaco-editor@0.45.0/min/vs',
   },
-  'vs/nls': {
-    availableLanguages: {},
-  },
 });
+
+/* -------------------------------------------------------
+   HARD DISABLE ALL TYPESCRIPT CHECKING
+------------------------------------------------------- */
+
+let initialized = false;
+
+async function disableAllDiagnostics() {
+  if (initialized) return;
+  initialized = true;
+
+  const monaco = await loader.init();
+  const ts = monaco.languages.typescript;
+
+  // ❌ Disable everything related to TS checking
+  ts.typescriptDefaults.setDiagnosticsOptions({
+    noSemanticValidation: true,
+    noSyntaxValidation: true,
+    noSuggestionDiagnostics: true,
+  });
+
+  // ❌ Disable automatic type acquisition
+  ts.typescriptDefaults.setCompilerOptions({
+    allowJs: true,
+    noEmit: true,
+  });
+
+  // ❌ Disable JS diagnostics as well
+  ts.javascriptDefaults.setDiagnosticsOptions({
+    noSemanticValidation: true,
+    noSyntaxValidation: true,
+    noSuggestionDiagnostics: true,
+  });
+}
+
+/* -------------------------------------------------------
+   TYPES
+------------------------------------------------------- */
 
 interface OpenFile {
   path: string;
@@ -26,6 +63,10 @@ interface CodeEditorProps {
   onFileClose: (path: string) => void;
   onFileSelect: (path: string) => void;
 }
+
+/* -------------------------------------------------------
+   LANGUAGE DETECTION (UI ONLY)
+------------------------------------------------------- */
 
 const getLanguage = (path: string): string => {
   const ext = path.split('.').pop()?.toLowerCase();
@@ -49,14 +90,22 @@ const getLanguage = (path: string): string => {
   }
 };
 
-export function CodeEditor({ 
-  openFiles, 
-  activeFile, 
-  onFileChange, 
+/* -------------------------------------------------------
+   COMPONENT
+------------------------------------------------------- */
+
+export function CodeEditor({
+  openFiles,
+  activeFile,
+  onFileChange,
   onFileClose,
-  onFileSelect 
+  onFileSelect,
 }: CodeEditorProps) {
-  const activeFileData = openFiles.find(f => f.path === activeFile);
+  const activeFileData = openFiles.find((f) => f.path === activeFile);
+
+  useEffect(() => {
+    disableAllDiagnostics();
+  }, []);
 
   return (
     <div className="h-full flex flex-col bg-background">
@@ -68,7 +117,9 @@ export function CodeEditor({
             className={cn('editor-tab', file.path === activeFile && 'active')}
             onClick={() => onFileSelect(file.path)}
           >
-            <span className="truncate max-w-32">{file.path.split('/').pop()}</span>
+            <span className="truncate max-w-32">
+              {file.path.split('/').pop()}
+            </span>
             <button
               onClick={(e) => {
                 e.stopPropagation();
@@ -81,36 +132,44 @@ export function CodeEditor({
           </div>
         ))}
       </div>
-      
+
       {/* Editor */}
       <div className="flex-1 overflow-hidden">
         {activeFileData ? (
           <Editor
             height="100%"
-            language={getLanguage(activeFileData.path)}
             value={activeFileData.content}
-            onChange={(value) => onFileChange(activeFileData.path, value || '')}
+            language={getLanguage(activeFileData.path)}
+            path={activeFileData.path}
+            onChange={(value) =>
+              onFileChange(activeFileData.path, value ?? '')
+            }
             theme="vs-dark"
             options={{
               fontSize: 14,
-              fontFamily: "'JetBrains Mono', 'Fira Code', monospace",
               minimap: { enabled: true },
               scrollBeyondLastLine: false,
               automaticLayout: true,
               tabSize: 2,
               wordWrap: 'on',
-              lineNumbers: 'on',
-              renderLineHighlight: 'line',
+              renderLineHighlight: 'none',
               cursorBlinking: 'smooth',
               smoothScrolling: true,
               padding: { top: 16, bottom: 16 },
+
+              // ❌ Disable error UI
+              glyphMargin: false,
+              quickSuggestions: false,
+              suggestOnTriggerCharacters: false,
             }}
           />
         ) : (
           <div className="h-full flex items-center justify-center text-muted-foreground">
             <div className="text-center">
               <p className="text-sm">No file open</p>
-              <p className="text-xs mt-1">Select a file from the explorer to start editing</p>
+              <p className="text-xs mt-1">
+                Select a file from the explorer to start editing
+              </p>
             </div>
           </div>
         )}

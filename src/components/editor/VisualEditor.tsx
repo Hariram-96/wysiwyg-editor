@@ -1,8 +1,10 @@
-import { useState, useCallback, useRef } from 'react';
+import { useState, useCallback, useRef, useEffect } from 'react';
 import { Files, Layers as LayersIcon, X } from 'lucide-react';
 import { useWebContainer } from '@/hooks/useWebContainer';
 import { useElementSelection, type SelectedElement } from '@/hooks/useElementSelection';
 import { useLayersPanel } from '@/hooks/useLayersPanel';
+import { useVisualChanges, type ElementTrackingInfo } from '@/hooks/useVisualChanges';
+import { useEditorStore, updateTextInJSX, updateStylesInJSX } from '@/stores/editorStore';
 import { TopBar } from './TopBar';
 import { FileExplorer } from './FileExplorer';
 import { LayersPanel } from './LayersPanel';
@@ -53,6 +55,22 @@ export function VisualEditor() {
     clearLayers,
   } = useLayersPanel();
 
+  // Visual changes tracking for save functionality
+  const {
+    changeCount,
+    hasUnsavedChanges,
+    trackStyleChange,
+    trackTextChange,
+  } = useVisualChanges();
+
+
+  // Zustand editor store - SINGLE SOURCE OF TRUTH for file content
+  const {
+    updateFile: updateStoreFile,
+    getFileContent,
+    hasUnsavedChanges: storeHasUnsavedChanges,
+    initializeFiles,
+  } = useEditorStore();
   // Sidebar panel state - can be null (no panel open), 'explorer', or 'layers'
   const [openPanel, setOpenPanel] = useState<SidebarPanel>('explorer');
 
@@ -91,28 +109,69 @@ export function VisualEditor() {
     setConsoleLogs(logs);
   });
 
+  // Initialize Zustand store from projectCode when it loads
+  useEffect(() => {
+    if (projectCode?.files) {
+      // Flatten the nested file structure into the store format
+      const flattenFiles = (
+        files: Record<string, any>,
+        basePath: string = ''
+      ): Array<{ file_path: string; content: string }> => {
+        const result: Array<{ file_path: string; content: string }> = [];
+        for (const [name, node] of Object.entries(files)) {
+          const fullPath = basePath ? `${basePath}/${name}` : name;
+          if (node.type === 'file' && typeof node.content === 'string') {
+            result.push({ file_path: fullPath, content: node.content });
+          } else if (node.type === 'directory' && node.children) {
+            result.push(...flattenFiles(node.children, fullPath));
+          }
+        }
+        return result;
+      };
+      
+      const flatFiles = flattenFiles(projectCode.files);
+      initializeFiles(flatFiles);
+      console.log('[VisualEditor] Initialized Zustand store with', flatFiles.length, 'files');
+    }
+  }, [projectCode, initializeFiles]);
+
   const handleFileSelect = useCallback((path: string, content: string) => {
+    const normalizedPath = path.startsWith('/') ? path.slice(1) : path;
+    
+    // Try to get the latest content from Zustand store first
+    const storeContent = getFileContent(normalizedPath);
+    const fileContent = storeContent !== null ? storeContent : content;
+    
     setOpenFiles(prev => {
-      const exists = prev.find(f => f.path === path);
+      const exists = prev.find(f => f.path === normalizedPath);
       if (exists) {
+        // Update with latest content from store if different
+        if (storeContent !== null && exists.content !== storeContent) {
+          return prev.map(f => f.path === normalizedPath ? { ...f, content: storeContent } : f);
+        }
         return prev;
       }
-      return [...prev, { path, content }];
+      return [...prev, { path: normalizedPath, content: fileContent }];
     });
-    setActiveFile(path);
-  }, []);
+    setActiveFile(normalizedPath);
+  }, [getFileContent]);
 
   const handleFileChange = useCallback(async (path: string, content: string) => {
+    // Update local state for UI
     setOpenFiles(prev => prev.map(f => 
       f.path === path ? { ...f, content } : f
     ));
     
+    // Update Zustand store (SINGLE SOURCE OF TRUTH)
+    updateStoreFile(path, content);
+    
+    // Update WebContainer for live preview
     try {
       await updateFile(path, content);
     } catch (err) {
       console.error('Failed to update file:', err);
     }
-  }, [updateFile]);
+  }, [updateFile, updateStoreFile]);
 
   const handleFileClose = useCallback((path: string) => {
     setOpenFiles(prev => {
@@ -199,41 +258,139 @@ export function VisualEditor() {
     }
   }, [projectCode, handleFileSelect]);
 
-  // Handle style updates from the Design Panel - uses postMessage for cross-origin iframe
+  // Handle style updates from the Design Panel
+  // CRITICAL: Updates Zustand store FIRST, then updates preview
   const handleStyleUpdate = useCallback(
-    (elementId: string, styles: Record<string, string>) => {
+    async (elementId: string, styles: Record<string, string>) => {
       // Validate inputs
       if (!elementId || !styles || Object.keys(styles).length === 0) {
         console.warn('[VisualEditor] handleStyleUpdate: Invalid inputs', { elementId, styles });
         return;
       }
 
-      if (!iframeRef.current) {
-        console.warn('[VisualEditor] handleStyleUpdate: No iframe ref');
+      if (!selectedElement || selectedElement.id !== elementId) {
+        console.warn('[VisualEditor] handleStyleUpdate: Element mismatch');
         return;
       }
 
-      const iframeWindow = iframeRef.current.contentWindow;
-      if (!iframeWindow) {
-        console.warn('[VisualEditor] handleStyleUpdate: No iframe contentWindow');
+      // Get the file path from selected element
+      const filePath = selectedElement.filePath || 'src/App.tsx';
+      const normalizedPath = filePath.startsWith('/') ? filePath.slice(1) : filePath;
+
+      // STEP 1: Update Zustand store (SINGLE SOURCE OF TRUTH)
+      const currentContent = getFileContent(normalizedPath);
+      if (currentContent === null) {
+        console.warn('[VisualEditor] handleStyleUpdate: File not found in store:', normalizedPath);
         return;
       }
 
-      console.log('[VisualEditor] Sending style update via postMessage:', {
-        elementId,
-        styles
-      });
+      // Update the JSX content with new styles
+      const updatedContent = updateStylesInJSX(currentContent, elementId, styles);
+      
+      if (updatedContent !== currentContent) {
+        // Update Zustand store
+        updateStoreFile(normalizedPath, updatedContent);
+        console.log('[VisualEditor] Updated styles in Zustand store:', { filePath: normalizedPath, elementId });
 
-      // Send style update to iframe via postMessage (cross-origin safe)
-      iframeWindow.postMessage({
-        type: 'VISUAL_EDITOR_UPDATE_STYLES',
-        payload: {
-          elementId,
-          styles
+        // Update local openFiles state for CodeEditor
+        setOpenFiles(prev => prev.map(f => 
+          f.path === normalizedPath ? { ...f, content: updatedContent } : f
+        ));
+
+        // Update WebContainer for live preview recompilation
+        try {
+          await updateFile(normalizedPath, updatedContent);
+        } catch (err) {
+          console.error('[VisualEditor] Failed to update WebContainer:', err);
         }
-      }, '*');
+      }
+
+      // STEP 2: Also update preview via postMessage for immediate visual feedback
+      // (This is a temporary visual update until WebContainer recompiles)
+      if (iframeRef.current?.contentWindow) {
+        iframeRef.current.contentWindow.postMessage({
+          type: 'VISUAL_EDITOR_UPDATE_STYLES',
+          payload: { elementId, styles }
+        }, '*');
+      }
+
+      // Track the style changes
+      const trackingInfo: ElementTrackingInfo = {
+        elementId: selectedElement.id,
+        filePath: normalizedPath,
+        componentName: selectedElement.componentName || selectedElement.tagName,
+        tagName: selectedElement.tagName,
+      };
+
+      for (const [property, newValue] of Object.entries(styles)) {
+        const originalValue = selectedElement.computedStyles[property] || '';
+        trackStyleChange(trackingInfo, property, originalValue, newValue);
+      }
     },
-    [iframeRef]
+    [selectedElement, getFileContent, updateStoreFile, updateFile, trackStyleChange, iframeRef]
+  );
+
+  // Handle text content changes from the Design Panel
+  // CRITICAL: Updates Zustand store FIRST, then updates preview
+  const handleTextChange = useCallback(
+    async (elementId: string, newText: string) => {
+      if (!selectedElement || selectedElement.id !== elementId) {
+        console.warn('[VisualEditor] handleTextChange: Element mismatch');
+        return;
+      }
+
+      // Get the file path from selected element
+      const filePath = selectedElement.filePath || 'src/App.tsx';
+      const normalizedPath = filePath.startsWith('/') ? filePath.slice(1) : filePath;
+
+      // STEP 1: Update Zustand store (SINGLE SOURCE OF TRUTH)
+      const currentContent = getFileContent(normalizedPath);
+      if (currentContent === null) {
+        console.warn('[VisualEditor] handleTextChange: File not found in store:', normalizedPath);
+        return;
+      }
+
+      // Update the JSX content with new text
+      const updatedContent = updateTextInJSX(currentContent, elementId, newText);
+      
+      if (updatedContent !== currentContent) {
+        // Update Zustand store
+        updateStoreFile(normalizedPath, updatedContent);
+        console.log('[VisualEditor] Updated text in Zustand store:', { filePath: normalizedPath, elementId, newText });
+
+        // Update local openFiles state for CodeEditor
+        setOpenFiles(prev => prev.map(f => 
+          f.path === normalizedPath ? { ...f, content: updatedContent } : f
+        ));
+
+        // Update WebContainer for live preview recompilation
+        try {
+          await updateFile(normalizedPath, updatedContent);
+        } catch (err) {
+          console.error('[VisualEditor] Failed to update WebContainer:', err);
+        }
+      }
+
+      // STEP 2: Also update preview via postMessage for immediate visual feedback
+      if (iframeRef.current?.contentWindow) {
+        iframeRef.current.contentWindow.postMessage({
+          type: 'VISUAL_EDITOR_UPDATE_TEXT',
+          payload: { elementId, text: newText }
+        }, '*');
+      }
+
+      // Track the text change
+      const trackingInfo: ElementTrackingInfo = {
+        elementId: selectedElement.id,
+        filePath: normalizedPath,
+        componentName: selectedElement.componentName || selectedElement.tagName,
+        tagName: selectedElement.tagName,
+      };
+
+      const originalText = selectedElement.textContent || '';
+      trackTextChange(trackingInfo, originalText, newText);
+    },
+    [selectedElement, getFileContent, updateStoreFile, updateFile, trackTextChange, iframeRef]
   );
 
   const handleClearConsole = useCallback(() => {
@@ -294,6 +451,8 @@ export function VisualEditor() {
         onDeviceModeChange={setDeviceMode}
         isAnalysisMode={isAnalysisMode}
         onAnalysisModeToggle={() => setIsAnalysisMode(!isAnalysisMode)}
+        hasUnsavedChanges={hasUnsavedChanges || storeHasUnsavedChanges()}
+        changeCount={changeCount}
       />
       
       <div className="flex-1 flex overflow-hidden">
@@ -464,6 +623,7 @@ export function VisualEditor() {
             onClearSelection={clearSelection}
             onOpenFile={handleOpenFileFromDesign}
             onStyleUpdate={handleStyleUpdate}
+            onTextChange={handleTextChange}
           />
         </div>
       </div>

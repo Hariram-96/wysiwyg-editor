@@ -2,25 +2,9 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import { WebContainer } from '@webcontainer/api';
 import { SELECTION_OVERLAY_SCRIPT } from './useElementSelection';
 import { IMAGE_PROXY_SCRIPT } from '@/lib/imageProxy';
+import { loadProjectFiles, type ProjectFileEntry } from '@/lib/fileLoader';
 
 export type BootStep = 'idle' | 'booting' | 'mounting' | 'installing' | 'starting' | 'ready' | 'error';
-
-// New flat array format from project-code.json
-interface ProjectFileEntry {
-  id: string;
-  project_id: string;
-  file_path: string;
-  content: string;
-  size: number;
-  metadata: unknown;
-  created_by: string | null;
-  updated_by: string | null;
-  created_at: string;
-  updated_at: string;
-  page_id: string;
-  mime_type: string;
-  is_binary: boolean;
-}
 
 // Nested format for internal use (file tree display)
 interface FileNode {
@@ -249,14 +233,6 @@ export function useWebContainer(): UseWebContainerReturn {
     setLogs(prev => [...prev.slice(-100), `[${new Date().toLocaleTimeString()}] ${message}`]);
   }, []);
 
-  const loadProjectCode = async (): Promise<ProjectFileEntry[]> => {
-    const response = await fetch('/project-code.json');
-    if (!response.ok) {
-      throw new Error('Failed to load project-code.json');
-    }
-    return response.json();
-  };
-
   const boot = useCallback(async () => {
     // Prevent multiple boot attempts
     if (isBootingRef.current || hasInitializedRef.current) {
@@ -282,9 +258,9 @@ export function useWebContainer(): UseWebContainerReturn {
       
       // Step 2: Load and mount files
       setBootStep('mounting');
-      addLog('Loading project files from project-code.json...');
+      addLog('Loading project files from Supabase...');
       
-      const files = await loadProjectCode();
+      const files = await loadProjectFiles();
       const projectName = getProjectName(files);
       const nestedFiles = convertToNestedStructure(files);
       

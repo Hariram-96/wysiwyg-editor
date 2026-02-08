@@ -1,7 +1,7 @@
 import { useCallback } from 'react';
-import { FolderOpen, Download, Upload, Package, GitBranch, Play, Square } from 'lucide-react';
+import { Undo, Redo } from 'lucide-react';
 import type { BootStep } from '@/hooks/useWebContainer';
-import { RefreshCw, Maximize2, ZoomIn, ZoomOut, Monitor, MousePointer2, MousePointer, Tablet, Smartphone, Eye } from 'lucide-react';
+import { ZoomIn, ZoomOut, Monitor, Tablet, Smartphone, Eye } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
 export type DeviceMode = 'web' | 'tablet' | 'mobile';
@@ -21,23 +21,37 @@ interface TopBarProps {
   onDeviceModeChange?: (mode: DeviceMode) => void;
   isAnalysisMode?: boolean;
   onAnalysisModeToggle?: () => void;
+  /** Whether there are unsaved changes */
+  hasUnsavedChanges?: boolean;
+  /** Number of pending changes */
+  changeCount?: number;
+  /** Callback to save changes */
+  onSave?: () => void;
+  /** Undo/Redo callbacks */
+  onUndo?: () => void;
+  onRedo?: () => void;
+  canUndo?: boolean;
+  canRedo?: boolean;
 }
 
 export function TopBar({ 
   projectName, 
   bootStep, 
   isRunning, 
-  onStop, 
-  onRestart, 
-  iframeRef, 
-  isSelectionMode = true, 
-  onToggleSelectionMode,
+  iframeRef,
   zoom = 100,
   onZoomChange,
   deviceMode = 'web',
   onDeviceModeChange,
   isAnalysisMode = false,
   onAnalysisModeToggle,
+  hasUnsavedChanges = false,
+  changeCount = 0,
+  onSave,
+  onUndo,
+  onRedo,
+  canUndo = false,
+  canRedo = false,
 }: TopBarProps) {
   const getStatusText = () => {
     switch (bootStep) {
@@ -170,31 +184,54 @@ export function TopBar({
         </button>
       </div>
       <div className="flex items-center gap-2">
-        <div className="flex items-center gap-2 text-sm">
-          <div className={getStatusDotClass()} />
-          <span className="text-muted-foreground">{getStatusText()}</span>
-        </div>
-        
-        <div className="h-4 w-px bg-border mx-2" />
-        
-        {isRunning ? (
-          <button 
-            onClick={onStop}
-            className="action-button action-button-primary flex items-center gap-1.5"
-          >
-            <Square className="w-3.5 h-3.5" />
-            Stop
-          </button>
-        ) : (
-          <button 
-            onClick={onRestart}
-            disabled={['booting', 'mounting', 'installing', 'starting'].includes(bootStep)}
-            className="action-button action-button-primary flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
-          >
-            <Play className="w-3.5 h-3.5" />
-            Start
-          </button>
-        )}
+        {/* Undo Button */}
+        <button
+          onClick={onUndo}
+          disabled={!canUndo}
+          className={cn(
+            'flex items-center gap-1.5 px-3 py-1.5 rounded text-sm font-medium transition-all',
+            canUndo
+              ? 'bg-slate-700 text-slate-200 hover:bg-slate-600'
+              : 'bg-slate-800 text-slate-500 cursor-not-allowed'
+          )}
+          title="Undo (Ctrl/Cmd+Z)"
+        >
+          <Undo className="w-4 h-4" />
+        </button>
+
+        {/* Redo Button */}
+        <button
+          onClick={onRedo}
+          disabled={!canRedo}
+          className={cn(
+            'flex items-center gap-1.5 px-3 py-1.5 rounded text-sm font-medium transition-all',
+            canRedo
+              ? 'bg-slate-700 text-slate-200 hover:bg-slate-600'
+              : 'bg-slate-800 text-slate-500 cursor-not-allowed'
+          )}
+          title="Redo (Ctrl/Cmd+Shift+Z)"
+        >
+          <Redo className="w-4 h-4" />
+        </button>
+
+        {/* Save Button */}
+        <button
+          onClick={onSave}
+          disabled={!hasUnsavedChanges}
+          className={cn(
+            'flex items-center gap-1.5 px-3 py-1.5 rounded text-sm font-medium transition-all',
+          )}
+          title={hasUnsavedChanges 
+                ? `Save ${changeCount} change${changeCount !== 1 ? 's' : ''}`
+                : 'No changes to save'
+          }
+        >
+          <span>
+              {hasUnsavedChanges 
+                ? `Save (${changeCount})`
+                : 'Save'}
+          </span>
+        </button>
       </div>
     </header>
   );
