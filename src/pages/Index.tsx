@@ -1,7 +1,7 @@
-import { VisualEditor } from '@/components/editor/VisualEditor';
+import LivePreview from '@/components/LivePreview';
 
 const Index = () => {
-  return <VisualEditor />;
+  return <LivePreview />;
 };
 
 export default Index;
